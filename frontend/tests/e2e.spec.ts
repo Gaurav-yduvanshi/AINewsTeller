@@ -17,6 +17,15 @@ test("PWA manifest, service worker, icons, and full user flows work end-to-end",
   const iconRes = await request.get("/icons/icon-192.png");
   expect(iconRes.status()).toBe(200);
 
+  // Verify EPUB & OPDS endpoints return valid downloadable/catalog responses
+  const epubRes = await request.get("/api/epub?date=2026-12-03&edition=full");
+  expect(epubRes.status()).toBe(200);
+  expect(epubRes.headers()["content-type"]).toContain("application/epub+zip");
+
+  const opdsRes = await request.get("/api/opds");
+  expect(opdsRes.status()).toBe(200);
+  expect(opdsRes.headers()["content-type"]).toContain("application/atom+xml");
+
   // 2. Load dashboard and verify consolidated AI World News card
   await page.goto("/");
   await expect(page.getByText("NVIDIA Releases Nemotron 3.5 Lightning MoE").first()).toBeVisible();

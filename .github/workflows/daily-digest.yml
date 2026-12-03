@@ -1,0 +1,124 @@
+name: Daily AI News & EPUB Deploy
+
+on:
+  schedule:
+    - cron: "30 1 * * *" # 07:00 IST daily
+  workflow_dispatch:
+    inputs:
+      force_reenrich:
+        description: "Force re-enrichment of existing items"
+        required: false
+        default: "false"
+        type: boolean
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Restore persistent SQLite DB from gh-data branch
+        run: |
+          cd repo
+          mkdir -p backend/data
+          if git ls-remote --exit-code --heads origin gh-data; then
+            git fetch origin gh-data
+            git worktree add ../gh-data origin/gh-data
+            if [ -f ../gh-data/data/ainews.db ]; then
+              cp ../gh-data/data/ainews.db backend/data/ainews.db
+            fi
+          fi
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: repo/frontend/package-lock.json
+
+      - name: Run ainews daily refresh & EPUB archiving
+        working-directory: repo/backend
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TIMEZONE: Asia/Kolkata
+          AINEWS_DB_PATH: ./data/ainews.db
+          EDITIONS_DIR: ./data/editions
+        run: |
+          uv sync
+          FLAGS=""
+          if [ "${{ inputs.force_reenrich }}" = "true" ]; then
+            FLAGS="--force-reenrich"
+          fi
+          uv run python -m app.cli refresh $FLAGS
+
+      - name: Build static Android PWA & export JSON/EPUB/OPDS
+        working-directory: repo
+        env:
+          TIMEZONE: Asia/Kolkata
+          AINEWS_DB_PATH: ./data/ainews.db
+        run: |
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          BASE_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${REPO_NAME}/"
+          cd frontend
+          npm ci
+          VITE_API_MODE=static VITE_BASE_PATH="/${REPO_NAME}/" npm run build
+          cd ../backend
+          uv run python -m app.cli export-static \
+            --out ../frontend/dist \
+            --base-url "${BASE_URL}" \
+            --retention-days 90
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: repo/frontend/dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Persist updated SQLite DB to gh-data branch
+        run: |
+          if [ -d gh-data/.git ] || [ -f gh-data/.git ]; then
+            mkdir -p gh-data/data
+            cp repo/backend/data/ainews.db gh-data/data/ainews.db
+            cd gh-data
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add data/ainews.db
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: update ainews.db ($(date -u +%Y-%m-%d))"
+              git push origin HEAD:gh-data
+            fi
+          else
+            mkdir -p gh-data-init/data
+            cp repo/backend/data/ainews.db gh-data-init/data/ainews.db
+            cd gh-data-init
+            git init -b gh-data
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add data/ainews.db
+            git commit -m "chore: initialize ainews database"
+            git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+            git push -u origin gh-data
+          fi

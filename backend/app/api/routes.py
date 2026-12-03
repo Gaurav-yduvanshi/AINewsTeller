@@ -6,6 +6,7 @@ from app.config import get_settings
 from app.db.database import get_db
 from app.ingestion.service import (
     current_digest_date,
+    get_enrichment_health,
     get_item_by_id,
     get_run_by_id,
     query_digest,
@@ -17,6 +18,7 @@ from app.schemas import (
     HealthResponse,
     ItemOut,
     ItemPatchIn,
+    ProviderHealthOut,
     RefreshTriggerResponse,
     SourceOut,
     SourceUpdateIn,
@@ -31,6 +33,7 @@ async def health() -> HealthResponse:
     db = get_db()
     provider, model = settings.resolve_active_provider()
     latest_run = await get_run_by_id(db)
+    enrichment_health = await get_enrichment_health(db)
     return HealthResponse(
         status="ok",
         db_path=str(db.db_path),
@@ -38,7 +41,13 @@ async def health() -> HealthResponse:
         active_provider=provider,
         active_model=model,
         latest_run=latest_run,
+        enrichment_health=enrichment_health,
     )
+
+
+@router.get("/enrichment/health", response_model=ProviderHealthOut)
+async def enrichment_health() -> ProviderHealthOut:
+    return await get_enrichment_health(get_db())
 
 
 @router.get("/digest", response_model=DigestResponse)
@@ -102,6 +111,7 @@ async def patch_item(item_id: int, payload: ItemPatchIn) -> ItemOut:
 async def trigger_refresh(
     background_tasks: BackgroundTasks,
     sync: bool = Query(default=False),
+    force_reenrich: bool = Query(default=False),
 ) -> RefreshTriggerResponse:
     settings = get_settings()
     db = get_db()
@@ -127,6 +137,7 @@ async def trigger_refresh(
             lock_owner="api",
             digest_date=digest_date,
             preacquired_run_id=run_id,
+            force_reenrich=force_reenrich,
         )
         return RefreshTriggerResponse(
             accepted=True,
@@ -143,6 +154,7 @@ async def trigger_refresh(
         lock_owner="api",
         digest_date=digest_date,
         preacquired_run_id=run_id,
+        force_reenrich=force_reenrich,
     )
     return RefreshTriggerResponse(
         accepted=True,

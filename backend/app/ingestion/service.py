@@ -10,9 +10,19 @@ import httpx
 
 from app.config import Settings, get_settings
 from app.db.database import Database, utc_now_iso
+from app.enrichment.pipeline import enrich_pending_items
 from app.ingestion.dedup import ClusteredItem, cluster_and_deduplicate, pre_dedup_exact_urls
 from app.ingestion.fetchers import USER_AGENT, extract_full_text_for_items, fetch_source_items
-from app.schemas import DigestCounts, DigestResponse, DigestRunOut, ItemOut, ItemSourceOut, RawFetchedItem
+from app.schemas import (
+    DigestCounts,
+    DigestResponse,
+    DigestRunOut,
+    EnrichmentRunOut,
+    ItemOut,
+    ItemSourceOut,
+    ProviderHealthOut,
+    RawFetchedItem,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -172,8 +182,10 @@ async def run_ingestion(
     lock_owner: str = "api",
     digest_date: str | None = None,
     preacquired_run_id: int | None = None,
+    run_enrichment: bool = True,
+    force_reenrich: bool = False,
 ) -> tuple[bool, int]:
-    """Execute the full Phase 1 ingestion pipeline under a DB-backed refresh lock.
+    """Execute ingestion + enrichment pipeline under a DB-backed refresh lock.
 
     Returns (started_new_run, run_id).
     """
@@ -193,6 +205,7 @@ async def run_ingestion(
     errors: list[str] = []
     total_fetched = 0
     total_clustered = 0
+    total_enriched = 0
     status = "completed"
 
     try:
@@ -258,6 +271,16 @@ async def run_ingestion(
                 await extract_full_text_for_items(client, pre_deduped, cfg)
                 clustered = cluster_and_deduplicate(pre_deduped, already_pre_deduped=True)
                 total_clustered = await _persist_clustered_items(db, clustered, target_date)
+                if run_enrichment and total_clustered > 0:
+                    enrich_summary = await enrich_pending_items(
+                        db,
+                        cfg,
+                        digest_run_id=run_id,
+                        digest_date=target_date,
+                        http_client=http_client,
+                        force_reenrich=force_reenrich,
+                    )
+                    total_enriched = enrich_summary.items_processed
         finally:
             if owns_client:
                 await client.aclose()
@@ -272,7 +295,7 @@ async def run_ingestion(
             status=status,
             items_fetched=total_fetched,
             items_clustered=total_clustered,
-            items_enriched=0,
+            items_enriched=total_enriched,
             errors=errors,
         )
 
@@ -280,6 +303,8 @@ async def run_ingestion(
 
 
 def _row_to_item_out(row: Any, related_sources: list[ItemSourceOut]) -> ItemOut:
+    metadata = json.loads(row["metadata_json"] or "{}")
+    interview_brief = metadata.get("interview_brief") or {}
     return ItemOut(
         id=int(row["id"]),
         external_id=row["external_id"],
@@ -303,7 +328,7 @@ def _row_to_item_out(row: Any, related_sources: list[ItemSourceOut]) -> ItemOut:
         summary_short=row["summary_short"],
         summary_detailed=json.loads(row["summary_detailed_json"] or "{}"),
         topics=json.loads(row["topics_json"] or "[]"),
-        metadata=json.loads(row["metadata_json"] or "{}"),
+        metadata=metadata,
         importance_score=float(row["importance_score"]),
         interview_score=float(row["interview_score"]),
         score_source=row["score_source"],
@@ -313,6 +338,9 @@ def _row_to_item_out(row: Any, related_sources: list[ItemSourceOut]) -> ItemOut:
         last_enriched_at=row["last_enriched_at"],
         is_bookmarked=bool(row["is_bookmarked"]),
         is_read=bool(row["is_read"]),
+        why_interviewers_care=str(interview_brief.get("why_interviewers_care") or ""),
+        key_concepts=list(interview_brief.get("key_concepts") or []),
+        system_design_angle=str(interview_brief.get("system_design_angle") or ""),
         related_sources=related_sources,
     )
 
@@ -466,3 +494,65 @@ async def get_run_by_id(db: Database, run_id: int | None = None) -> DigestRunOut
             items_enriched=int(row["items_enriched"]),
             errors=json.loads(row["error_log_json"] or "[]"),
         )
+
+
+async def get_enrichment_health(db: Database) -> ProviderHealthOut:
+    """Aggregate provider telemetry across enrichment_runs."""
+    async with db.connect() as conn:
+        cur = await conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_runs,
+                COALESCE(SUM(requests_total), 0) AS requests_total,
+                COALESCE(SUM(requests_succeeded), 0) AS requests_succeeded,
+                COALESCE(SUM(requests_failed), 0) AS requests_failed,
+                COALESCE(SUM(rate_limit_errors), 0) AS rate_limit_errors,
+                COALESCE(SUM(invalid_json_errors), 0) AS invalid_json_errors,
+                COALESCE(SUM(fallback_count), 0) AS fallback_count,
+                COALESCE(SUM(cache_hits), 0) AS cache_hits,
+                COALESCE(AVG(NULLIF(avg_latency_ms, 0)), 0.0) AS avg_latency_ms
+            FROM enrichment_runs
+            """
+        )
+        agg = await cur.fetchone()
+        latest_cur = await conn.execute("SELECT * FROM enrichment_runs ORDER BY id DESC LIMIT 1")
+        latest_row = await latest_cur.fetchone()
+
+    req_total = int(agg["requests_total"] or 0)
+    req_ok = int(agg["requests_succeeded"] or 0)
+    success_rate = round(req_ok / req_total, 4) if req_total > 0 else 1.0
+
+    latest_out = (
+        EnrichmentRunOut(
+            id=int(latest_row["id"]),
+            digest_run_id=int(latest_row["digest_run_id"]),
+            provider=latest_row["provider"],
+            model=latest_row["model"],
+            started_at=latest_row["started_at"],
+            finished_at=latest_row["finished_at"],
+            requests_total=int(latest_row["requests_total"]),
+            requests_succeeded=int(latest_row["requests_succeeded"]),
+            requests_failed=int(latest_row["requests_failed"]),
+            rate_limit_errors=int(latest_row["rate_limit_errors"]),
+            invalid_json_errors=int(latest_row["invalid_json_errors"]),
+            fallback_count=int(latest_row["fallback_count"]),
+            cache_hits=int(latest_row["cache_hits"]),
+            avg_latency_ms=float(latest_row["avg_latency_ms"]),
+        )
+        if latest_row is not None
+        else None
+    )
+
+    return ProviderHealthOut(
+        total_runs=int(agg["total_runs"] or 0),
+        requests_total=req_total,
+        requests_succeeded=req_ok,
+        requests_failed=int(agg["requests_failed"] or 0),
+        success_rate=success_rate,
+        rate_limit_errors=int(agg["rate_limit_errors"] or 0),
+        invalid_json_errors=int(agg["invalid_json_errors"] or 0),
+        fallback_count=int(agg["fallback_count"] or 0),
+        cache_hits=int(agg["cache_hits"] or 0),
+        avg_latency_ms=round(float(agg["avg_latency_ms"] or 0.0), 2),
+        latest_enrichment_run=latest_out,
+    )

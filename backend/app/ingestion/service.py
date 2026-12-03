@@ -283,6 +283,10 @@ async def run_ingestion(
                         force_reenrich=force_reenrich,
                     )
                     total_enriched = enrich_summary.items_processed
+                if total_clustered > 0:
+                    from app.export.epub_builder import archive_daily_editions
+
+                    await archive_daily_editions(db, cfg, digest_date=target_date)
         finally:
             if owns_client:
                 await client.aclose()

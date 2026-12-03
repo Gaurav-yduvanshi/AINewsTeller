@@ -2,9 +2,12 @@
 
 import json
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi.responses import Response
 
 from app.config import get_settings
 from app.db.database import get_db, utc_now_iso
+from app.export.epub_builder import EditionKind, edition_archive_path, generate_and_archive_edition
+from app.export.opds import build_opds_date_xml, build_opds_root_xml
 from app.ingestion.service import (
     current_digest_date,
     get_enrichment_health,
@@ -319,4 +322,58 @@ async def put_reading_progress(payload: ReadingProgressPayload) -> ReadingProgre
         chapter_index=payload.chapter_index,
         scroll_pct=payload.scroll_pct,
         updated_at=now,
+    )
+
+
+@router.get("/epub")
+async def download_epub(
+    date: str | None = Query(default=None),
+    edition: EditionKind = Query(default="full"),
+    regenerate: bool = Query(default=False),
+) -> Response:
+    settings = get_settings()
+    db = get_db()
+    if date and not regenerate and edition != "bookmarked":
+        cached_path = edition_archive_path(settings.editions_dir, date, edition)
+        if cached_path.is_file():
+            return Response(
+                content=cached_path.read_bytes(),
+                media_type="application/epub+zip",
+                headers={
+                    "Content-Disposition": f'attachment; filename="ainews-{date}-{edition}.epub"'
+                },
+            )
+
+    target_date, epub_bytes, _ = await generate_and_archive_edition(
+        db,
+        settings,
+        digest_date=date,
+        edition=edition,
+        persist=(edition != "bookmarked"),
+    )
+    return Response(
+        content=epub_bytes,
+        media_type="application/epub+zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="ainews-{target_date}-{edition}.epub"'
+        },
+    )
+
+
+@router.get("/opds")
+async def opds_root() -> Response:
+    dates = await list_archive_dates(get_db())
+    xml_body = build_opds_root_xml(dates)
+    return Response(
+        content=xml_body,
+        media_type="application/atom+xml;profile=opds-catalog;kind=navigation",
+    )
+
+
+@router.get("/opds/{digest_date}")
+async def opds_date(digest_date: str) -> Response:
+    xml_body = build_opds_date_xml(digest_date)
+    return Response(
+        content=xml_body,
+        media_type="application/atom+xml;profile=opds-catalog;kind=acquisition",
     )

@@ -9,17 +9,27 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.interview_routes import interview_router
 from app.api.routes import router as api_router
+from app.config import get_settings
 from app.db.database import get_db
 from app.ingestion.sources_registry import seed_default_sources
+from app.scheduler import create_scheduler
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings = get_settings()
     db = get_db()
     await db.initialize()
     async with db.connect() as conn:
         await seed_default_sources(conn)
-    yield
+    scheduler = create_scheduler(db, settings)
+    if scheduler is not None:
+        scheduler.start()
+    try:
+        yield
+    finally:
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
 
 
 app = FastAPI(

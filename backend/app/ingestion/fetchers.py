@@ -15,6 +15,7 @@ import trafilatura
 from app.config import Settings
 from app.ingestion.normalizer import (
     canonicalize_url,
+    clean_extracted_prose,
     extract_arxiv_id,
     normalize_whitespace,
     strip_html_to_text,
@@ -109,7 +110,7 @@ def parse_rss_bytes(
         elif getattr(entry, "description", None):
             raw_html = entry.description
 
-        snippet = strip_html_to_text(raw_html)
+        snippet = clean_extracted_prose(strip_html_to_text(raw_html), title=title, max_chars=2000)
         authors = normalize_whitespace(getattr(entry, "author", "") or "")
         published = _parse_datetime_iso(
             getattr(entry, "published", None) or getattr(entry, "updated", None),
@@ -445,12 +446,16 @@ async def extract_full_text_for_items(
                     trafilatura.extract,
                     resp.text,
                     include_comments=False,
-                    include_tables=True,
+                    include_tables=False,
                 )
                 if extracted:
-                    cleaned = normalize_whitespace(extracted)
+                    cleaned = clean_extracted_prose(
+                        extracted,
+                        title=item.title,
+                        max_chars=settings.max_content_chars,
+                    )
                     if len(cleaned) > len(item.raw_content):
-                        item.raw_content = cleaned[: settings.max_content_chars]
+                        item.raw_content = cleaned
             except Exception as exc:
                 logger.debug("Full-text extraction failed for %s: %s", item.url, exc)
 

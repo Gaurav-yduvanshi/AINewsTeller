@@ -2,6 +2,7 @@
 
 from app.ingestion.normalizer import (
     canonicalize_url,
+    clean_extracted_prose,
     compute_content_hash,
     extract_arxiv_id,
     normalize_title_tokens,
@@ -53,3 +54,30 @@ def test_quality_assessment_distinguishes_technical_article_from_paywall() -> No
     )
     assert status_paywall == "failed"
     assert score_paywall < 0.2
+
+
+def test_clean_extracted_prose_strips_tables_cli_code_and_midword_truncation() -> None:
+    messy = """Introducing Inkling 2 Mini
+Last updated November 16, 2026
+Inkling 2 Mini is a looped transformer model with 26B total and 3B active parameters.
+| Config | Decode (tok/s) | Prefill |
+|---|---|---|
+| vLLM | 157.0 | 20.7K |
+hf endpoints deploy inkling2mini \\
+  --namespace <your-org> \\
+  --repo thinkingmachines/Inkling-2-Mini \\
+  --speculative-config '{"method":"dspark"}'
+import torch
+from transformers import AutoModelForMultimodalLM
+It improves coding and agentic tool use latency by 2.4x on a single GPU.
+This sentence gets cut off at the end because of max chars and ends adapting the vi"""
+
+    cleaned = clean_extracted_prose(messy, title="Introducing Inkling 2 Mini", max_chars=240)
+    assert "|" not in cleaned
+    assert "\\" not in cleaned
+    assert "hf endpoints" not in cleaned
+    assert "import torch" not in cleaned
+    assert "Last updated" not in cleaned
+    assert not cleaned.startswith("Introducing Inkling 2 Mini")
+    assert "adapting the vi" not in cleaned
+    assert cleaned.endswith(".")

@@ -15,19 +15,67 @@ from app.enrichment.taxonomy import (
     compute_heuristic_rubric,
     extract_key_concepts,
 )
+from app.ingestion.normalizer import clean_extracted_prose
 from app.ingestion.quality import TECHNICAL_SIGNAL_TERMS
 
 INSUFFICIENT_DETAILS_NOTICE = "Technical details are insufficient in the available source material."
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
+FOOTER_NOISE_PREFIXES = (
+    "read all ",
+    "learn more about ",
+    "get started:",
+    "sign up ",
+    "subscribe ",
+    "click here",
+    "follow us",
+    "share this",
+)
+
+IMPACT_TERMS = (
+    "reduce", "improv", "enabl", "allow", "faster", "lower", "cut", "ideal for",
+    "production", "enterprise", "open-weight", "open source", "benchmark", "state-of-the-art",
+    "accelerating", "scaling", "accuracy", "throughput", "latency", "cost", "memory",
+)
+
+
+def _is_clean_prose_sentence(sentence: str) -> bool:
+    s = sentence.strip()
+    if len(s) < 28:
+        return False
+    if s[-1] not in ".!?":
+        return False
+    if "|" in s or '\\"' in s or " \\ " in s or "\\" in s:
+        return False
+    lower = s.lower()
+    if any(lower.startswith(prefix) for prefix in FOOTER_NOISE_PREFIXES):
+        return False
+    if re.search(r"(?:^|\s)--[a-z][a-z0-9-]{1,}", s):
+        return False
+    if lower.startswith(("import ", "from ", "export ", "curl ", "python ", "hf ")):
+        return False
+    return True
+
 
 def _split_clean_sentences(text: str) -> list[str]:
-    """Split text into meaningful non-trivial sentences."""
+    """Split cleaned prose into complete, non-boilerplate sentences."""
     raw = (text or "").strip()
     if not raw:
         return []
-    parts = [s.strip() for s in SENTENCE_SPLIT_RE.split(raw) if len(s.strip()) >= 25]
-    return parts
+    candidates = [s.strip() for s in SENTENCE_SPLIT_RE.split(raw)]
+    clean = [s for s in candidates if _is_clean_prose_sentence(s)]
+    if clean:
+        return clean
+    # Fallback if text had no terminal punctuation (e.g., short single-sentence RSS summary)
+    fallback = [
+        s.strip()
+        for s in candidates
+        if len(s.strip()) >= 25
+        and "|" not in s
+        and "\\" not in s
+        and not s.strip().lower().startswith(FOOTER_NOISE_PREFIXES)
+    ]
+    return fallback
 
 
 def _score_sentence(sentence: str, idx: int) -> float:
@@ -39,13 +87,41 @@ def _score_sentence(sentence: str, idx: int) -> float:
     return pos_score + tech_hits * 0.65 + metric_hits * 0.8
 
 
-def _top_sentences(sentences: list[str], limit: int = 4) -> list[str]:
-    if not sentences:
+def _top_sentences(sentences: list[str], limit: int = 4, *, exclude: set[str] | None = None) -> list[str]:
+    pool = [(idx, s) for idx, s in enumerate(sentences) if not exclude or s not in exclude]
+    if not pool:
         return []
-    indexed = list(enumerate(sentences))
-    ranked = sorted(indexed, key=lambda pair: _score_sentence(pair[1], pair[0]), reverse=True)
+    ranked = sorted(pool, key=lambda pair: _score_sentence(pair[1], pair[0]), reverse=True)
     chosen_indices = sorted(idx for idx, _ in ranked[:limit])
     return [sentences[idx] for idx in chosen_indices]
+
+
+def _pick_why_it_matters(sentences: list[str], *, exclude: set[str]) -> str | None:
+    candidates = [s for s in sentences if s not in exclude]
+    if not candidates:
+        candidates = [s for s in sentences]
+    if not candidates:
+        return None
+    best = max(
+        candidates,
+        key=lambda s: (
+            sum(1 for term in IMPACT_TERMS if term in s.lower()) * 1.5
+            + sum(1 for t in TECHNICAL_SIGNAL_TERMS if t in s.lower()) * 0.5
+        ),
+    )
+    return best
+
+
+def _trim_at_boundary(text: str, max_len: int) -> str:
+    clean = (text or "").strip()
+    if len(clean) <= max_len:
+        return clean
+    sliced = clean[:max_len]
+    for sep in (". ", "! ", "? "):
+        idx = sliced.rfind(sep)
+        if idx > max_len * 0.45:
+            return sliced[: idx + 1].strip()
+    return sliced.rsplit(" ", 1)[0].strip() + "..."
 
 
 def enrich_item_deterministic(item: dict[str, Any], metadata: dict[str, Any]) -> UnifiedEnrichmentResult:
@@ -57,7 +133,11 @@ def enrich_item_deterministic(item: dict[str, Any], metadata: dict[str, Any]) ->
     extraction_status = str(item.get("extraction_status") or "pending")
     quality_score = float(item.get("content_quality_score") or 0.0)
 
-    best_text = raw_content if len(raw_content) >= len(raw_snippet) else raw_snippet
+    raw_best = raw_content if len(raw_content) >= len(raw_snippet) else raw_snippet
+    best_text = clean_extracted_prose(raw_best, title=title)
+    if not best_text:
+        best_text = clean_extracted_prose(raw_snippet, title=title)
+
     insufficient = (
         extraction_status == "failed"
         or quality_score < 0.35
@@ -65,8 +145,10 @@ def enrich_item_deterministic(item: dict[str, Any], metadata: dict[str, Any]) ->
     )
 
     sentences = _split_clean_sentences(best_text)
-    lead_sentence = sentences[0] if sentences else (best_text[:280] if best_text else title)
-    top_tech = _top_sentences(sentences, limit=4)
+    lead_sentence = sentences[0] if sentences else (_trim_at_boundary(best_text, 280) if best_text else title)
+    top_tech = _top_sentences(sentences, limit=3, exclude={lead_sentence})
+    if not top_tech and len(sentences) > 1:
+        top_tech = sentences[1:4]
 
     topics = classify_topics(title, best_text)
     tracks = classify_interview_tracks(title, best_text, item_type)
@@ -95,7 +177,7 @@ def enrich_item_deterministic(item: dict[str, Any], metadata: dict[str, Any]) ->
         problem_stmt = (
             sentences[0]
             if sentences
-            else (INSUFFICIENT_DETAILS_NOTICE if insufficient else best_text[:280])
+            else (INSUFFICIENT_DETAILS_NOTICE if insufficient else _trim_at_boundary(best_text, 280))
         )
         core_method = (
             sentences[1]
@@ -141,13 +223,18 @@ def enrich_item_deterministic(item: dict[str, Any], metadata: dict[str, Any]) ->
         }
     else:
         details_list = (
-            top_tech[:4]
+            top_tech[:3]
             if not insufficient and top_tech
-            else [INSUFFICIENT_DETAILS_NOTICE]
+            else (
+                [INSUFFICIENT_DETAILS_NOTICE]
+                if insufficient
+                else [f"Primary coverage in {item.get('source_name', 'source')}; open the source link for full technical specifications."]
+            )
         )
+        impact_sentence = _pick_why_it_matters(sentences, exclude={lead_sentence, *details_list})
         why_matters = (
-            sentences[-1]
-            if len(sentences) > 1 and not insufficient
+            impact_sentence
+            if impact_sentence and not insufficient
             else (
                 INSUFFICIENT_DETAILS_NOTICE
                 if insufficient
@@ -163,9 +250,9 @@ def enrich_item_deterministic(item: dict[str, Any], metadata: dict[str, Any]) ->
         }
 
     summary_short = (
-        f"{lead_sentence[:240]} ({INSUFFICIENT_DETAILS_NOTICE})"
+        f"{_trim_at_boundary(lead_sentence, 220)} ({INSUFFICIENT_DETAILS_NOTICE})"
         if insufficient
-        else (lead_sentence[:300] or title)
+        else (_trim_at_boundary(lead_sentence, 300) or title)
     )
 
     primary_track = tracks[0]
@@ -174,7 +261,7 @@ def enrich_item_deterministic(item: dict[str, Any], metadata: dict[str, Any]) ->
     grounded_note = (
         INSUFFICIENT_DETAILS_NOTICE
         if insufficient
-        else f"Grounded in source text: {lead_sentence[:200]}"
+        else f"Grounded in source text: {_trim_at_boundary(lead_sentence, 200)}"
     )
 
     questions = [
@@ -204,7 +291,7 @@ def enrich_item_deterministic(item: dict[str, Any], metadata: dict[str, Any]) ->
                 ]
                 if insufficient
                 else [
-                    f"Walk through the key reported details: {top_tech[0][:180] if top_tech else lead_sentence[:180]}",
+                    f"Walk through the key reported details: {_trim_at_boundary(top_tech[0] if top_tech else lead_sentence, 180)}",
                     f"Contrast {concept_str} against standard alternatives in terms of quality, latency, and complexity.",
                 ]
             ),

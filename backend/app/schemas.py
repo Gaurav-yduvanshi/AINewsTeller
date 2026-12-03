@@ -95,6 +95,9 @@ class ItemOut(BaseModel):
     last_enriched_at: str | None = None
     is_bookmarked: bool = False
     is_read: bool = False
+    why_interviewers_care: str = ""
+    key_concepts: list[str] = Field(default_factory=list)
+    system_design_angle: str = ""
     related_sources: list[ItemSourceOut] = Field(default_factory=list)
 
 
@@ -139,6 +142,37 @@ class RefreshTriggerResponse(BaseModel):
     message: str
 
 
+class EnrichmentRunOut(BaseModel):
+    id: int
+    digest_run_id: int
+    provider: str
+    model: str
+    started_at: str
+    finished_at: str | None = None
+    requests_total: int = 0
+    requests_succeeded: int = 0
+    requests_failed: int = 0
+    rate_limit_errors: int = 0
+    invalid_json_errors: int = 0
+    fallback_count: int = 0
+    cache_hits: int = 0
+    avg_latency_ms: float = 0.0
+
+
+class ProviderHealthOut(BaseModel):
+    total_runs: int = 0
+    requests_total: int = 0
+    requests_succeeded: int = 0
+    requests_failed: int = 0
+    success_rate: float = 1.0
+    rate_limit_errors: int = 0
+    invalid_json_errors: int = 0
+    fallback_count: int = 0
+    cache_hits: int = 0
+    avg_latency_ms: float = 0.0
+    latest_enrichment_run: EnrichmentRunOut | None = None
+
+
 class HealthResponse(BaseModel):
     status: str
     db_path: str
@@ -146,3 +180,4 @@ class HealthResponse(BaseModel):
     active_provider: str
     active_model: str
     latest_run: DigestRunOut | None = None
+    enrichment_health: ProviderHealthOut | None = None

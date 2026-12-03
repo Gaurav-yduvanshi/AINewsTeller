@@ -99,6 +99,7 @@ class ItemOut(BaseModel):
     key_concepts: list[str] = Field(default_factory=list)
     system_design_angle: str = ""
     related_sources: list[ItemSourceOut] = Field(default_factory=list)
+    questions: list["InterviewQuestionOut"] = Field(default_factory=list)
 
 
 class ItemPatchIn(BaseModel):
@@ -181,3 +182,106 @@ class HealthResponse(BaseModel):
     active_model: str
     latest_run: DigestRunOut | None = None
     enrichment_health: ProviderHealthOut | None = None
+
+
+class ArchiveDateOut(BaseModel):
+    digest_date: str
+    total: int = 0
+    news: int = 0
+    papers: int = 0
+    repos: int = 0
+    interview: int = 0
+
+
+class InterviewQuestionOut(BaseModel):
+    id: int
+    item_id: int
+    item_title: str = ""
+    item_type: ItemType = "news"
+    item_url: str = ""
+    digest_date: str = ""
+    interview_score: float = 0.0
+    enrichment_mode: str = "Deterministic"
+    track: str
+    level: Literal["understand", "explain", "apply"]
+    difficulty: Literal["Core", "Deep Dive", "Staff/Design"]
+    question_type: str
+    question: str
+    answer_framework: list[str] = Field(default_factory=list)
+    follow_up: str = ""
+    topics: list[str] = Field(default_factory=list)
+    score_source: str = "heuristic"
+    next_review_at: str | None = None
+    ease_factor: float = 2.5
+    interval_days: int = 0
+    repetitions: int = 0
+    last_practiced_at: str | None = None
+    is_due: bool = True
+
+
+class PracticeSessionIn(BaseModel):
+    confidence_rating: int = Field(ge=1, le=5)
+    notes: str = Field(default="", max_length=2000)
+
+
+class PracticeSessionOut(BaseModel):
+    session_id: int
+    question_id: int
+    confidence_rating: int
+    practiced_at: str
+    notes: str = ""
+    question: InterviewQuestionOut
+
+
+class InterviewRadarItemOut(BaseModel):
+    item: ItemOut
+    questions: list[InterviewQuestionOut] = Field(default_factory=list)
+
+
+class InterviewRadarResponse(BaseModel):
+    digest_date: str | None = None
+    total: int = 0
+    items: list[InterviewRadarItemOut] = Field(default_factory=list)
+
+
+class DailyChallengeResponse(BaseModel):
+    digest_date: str
+    due_included: int = 0
+    new_included: int = 0
+    questions: list[InterviewQuestionOut] = Field(default_factory=list)
+
+
+class TrackStatsOut(BaseModel):
+    track: str
+    label: str
+    total_questions: int = 0
+    practiced_questions: int = 0
+    due_questions: int = 0
+    avg_confidence: float | None = None
+
+
+class LevelStatsOut(BaseModel):
+    level: str
+    total_questions: int = 0
+    practiced_questions: int = 0
+
+
+class WeakTopicOut(BaseModel):
+    topic: str
+    total_questions: int = 0
+    practiced_questions: int = 0
+    due_questions: int = 0
+    avg_confidence: float | None = None
+    weakness_reason: str = ""
+
+
+class InterviewAnalyticsOut(BaseModel):
+    total_questions: int = 0
+    practiced_questions: int = 0
+    due_questions: int = 0
+    total_sessions: int = 0
+    avg_confidence: float | None = None
+    streak_days: int = 0
+    tracks: list[TrackStatsOut] = Field(default_factory=list)
+    levels: list[LevelStatsOut] = Field(default_factory=list)
+    weak_topics: list[WeakTopicOut] = Field(default_factory=list)

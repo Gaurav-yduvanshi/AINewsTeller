@@ -9,10 +9,12 @@ from app.ingestion.service import (
     get_enrichment_health,
     get_item_by_id,
     get_run_by_id,
+    list_archive_dates,
     query_digest,
     run_ingestion,
 )
 from app.schemas import (
+    ArchiveDateOut,
     DigestResponse,
     DigestRunOut,
     HealthResponse,
@@ -54,6 +56,8 @@ async def enrichment_health() -> ProviderHealthOut:
 async def get_digest(
     date: str | None = Query(default=None),
     section: str = Query(default="all", pattern="^(all|news|papers|repos|interview)$"),
+    track: str | None = Query(default=None, pattern="^(applied_ml|system_design|research|industry)$"),
+    topic: str | None = Query(default=None),
     q: str | None = Query(default=None),
     bookmarked: bool | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=250),
@@ -64,11 +68,18 @@ async def get_digest(
         get_settings(),
         date=date,
         section=section,
+        track=track,
+        topic=topic,
         q=q,
         bookmarked=bookmarked,
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/archive/dates", response_model=list[ArchiveDateOut])
+async def archive_dates() -> list[ArchiveDateOut]:
+    return await list_archive_dates(get_db())
 
 
 @router.get("/items/{item_id}", response_model=ItemOut)

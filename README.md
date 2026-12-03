@@ -9,7 +9,7 @@
 ### Implementation Status
 - [x] **Phase 1:** Backend core, 9-table SQLite schema + migrations, multi-source parallel ingestion, content hashing, story clustering, article quality assessment, and initial REST API.
 - [x] **Phase 2:** NVIDIA Nemotron (`integrate.api.nvidia.com/v1`) JSON Schema structured enrichment, content-hash caching, budgets, and honest deterministic fallback.
-- [ ] **Phase 3:** Interview Prep Radar (5-dimension rubric, Level 1/2/3 questions, SM-2 spaced repetition, Daily Challenge).
+- [x] **Phase 3:** Interview Prep Radar (5-dimension rubric, Level 1/2/3 questions, SM-2 spaced repetition, Daily Challenge).
 - [ ] **Phase 4:** React + TypeScript + Tailwind frontend, installable Android PWA, and offline In-App Digest Reader.
 - [ ] **Phase 5:** EPUB 3.0 historical editions, OPDS 1.2 catalog, APScheduler daily refresh, and GitHub Pages `$0` free deployment pipeline.
 

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.interview_routes import interview_router
 from app.api.routes import router as api_router
 from app.db.database import get_db
 from app.ingestion.sources_registry import seed_default_sources
@@ -37,3 +38,4 @@ app.add_middleware(
 )
 
 app.include_router(api_router)
+app.include_router(interview_router)

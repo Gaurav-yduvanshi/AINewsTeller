@@ -1,0 +1,218 @@
+"""Phase 1 REST API routes for ainews."""
+
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+
+from app.config import get_settings
+from app.db.database import get_db
+from app.ingestion.service import (
+    current_digest_date,
+    get_item_by_id,
+    get_run_by_id,
+    query_digest,
+    run_ingestion,
+)
+from app.schemas import (
+    DigestResponse,
+    DigestRunOut,
+    HealthResponse,
+    ItemOut,
+    ItemPatchIn,
+    RefreshTriggerResponse,
+    SourceOut,
+    SourceUpdateIn,
+)
+
+router = APIRouter(prefix="/api", tags=["ainews"])
+
+
+@router.get("/health", response_model=HealthResponse)
+async def health() -> HealthResponse:
+    settings = get_settings()
+    db = get_db()
+    provider, model = settings.resolve_active_provider()
+    latest_run = await get_run_by_id(db)
+    return HealthResponse(
+        status="ok",
+        db_path=str(db.db_path),
+        timezone=settings.timezone,
+        active_provider=provider,
+        active_model=model,
+        latest_run=latest_run,
+    )
+
+
+@router.get("/digest", response_model=DigestResponse)
+async def get_digest(
+    date: str | None = Query(default=None),
+    section: str = Query(default="all", pattern="^(all|news|papers|repos|interview)$"),
+    q: str | None = Query(default=None),
+    bookmarked: bool | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=250),
+    offset: int = Query(default=0, ge=0),
+) -> DigestResponse:
+    return await query_digest(
+        get_db(),
+        get_settings(),
+        date=date,
+        section=section,
+        q=q,
+        bookmarked=bookmarked,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/items/{item_id}", response_model=ItemOut)
+async def get_item(item_id: int) -> ItemOut:
+    item = await get_item_by_id(get_db(), item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return item
+
+
+@router.patch("/items/{item_id}", response_model=ItemOut)
+async def patch_item(item_id: int, payload: ItemPatchIn) -> ItemOut:
+    db = get_db()
+    updates: list[str] = []
+    values: list[int] = []
+    if payload.is_bookmarked is not None:
+        updates.append("is_bookmarked = ?")
+        values.append(1 if payload.is_bookmarked else 0)
+    if payload.is_read is not None:
+        updates.append("is_read = ?")
+        values.append(1 if payload.is_read else 0)
+
+    if updates:
+        async with db.connect() as conn:
+            cur = await conn.execute(
+                f"UPDATE items SET {', '.join(updates)} WHERE id = ?",
+                (*values, item_id),
+            )
+            await conn.commit()
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Item not found")
+
+    item = await get_item_by_id(db, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return item
+
+
+@router.post("/refresh", response_model=RefreshTriggerResponse)
+async def trigger_refresh(
+    background_tasks: BackgroundTasks,
+    sync: bool = Query(default=False),
+) -> RefreshTriggerResponse:
+    settings = get_settings()
+    db = get_db()
+    digest_date = current_digest_date(settings)
+    acquired, run_id = await db.acquire_refresh_lock(
+        digest_date,
+        trigger_type="manual",
+        lock_owner="api",
+    )
+    if not acquired:
+        return RefreshTriggerResponse(
+            accepted=False,
+            already_running=True,
+            run_id=run_id,
+            message="A digest refresh is already in progress.",
+        )
+
+    if sync:
+        await run_ingestion(
+            db,
+            settings,
+            trigger_type="manual",
+            lock_owner="api",
+            digest_date=digest_date,
+            preacquired_run_id=run_id,
+        )
+        return RefreshTriggerResponse(
+            accepted=True,
+            already_running=False,
+            run_id=run_id,
+            message="Digest refresh completed.",
+        )
+
+    background_tasks.add_task(
+        run_ingestion,
+        db,
+        settings,
+        trigger_type="manual",
+        lock_owner="api",
+        digest_date=digest_date,
+        preacquired_run_id=run_id,
+    )
+    return RefreshTriggerResponse(
+        accepted=True,
+        already_running=False,
+        run_id=run_id,
+        message="Digest refresh started in background.",
+    )
+
+
+@router.get("/runs/latest", response_model=DigestRunOut | None)
+async def latest_run() -> DigestRunOut | None:
+    return await get_run_by_id(get_db())
+
+
+@router.get("/runs/{run_id}", response_model=DigestRunOut)
+async def get_run(run_id: int) -> DigestRunOut:
+    run = await get_run_by_id(get_db(), run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return run
+
+
+@router.get("/sources", response_model=list[SourceOut])
+async def list_sources() -> list[SourceOut]:
+    db = get_db()
+    async with db.connect() as conn:
+        cur = await conn.execute("SELECT * FROM sources ORDER BY id ASC")
+        rows = await cur.fetchall()
+        return [
+            SourceOut(
+                id=int(r["id"]),
+                slug=r["slug"],
+                name=r["name"],
+                source_type=r["source_type"],
+                url=r["url"],
+                category=r["category"],
+                enabled=bool(r["enabled"]),
+                last_fetched_at=r["last_fetched_at"],
+                last_success_at=r["last_success_at"],
+                consecutive_failures=int(r["consecutive_failures"]),
+                last_error=r["last_error"],
+            )
+            for r in rows
+        ]
+
+
+@router.patch("/sources/{source_id}", response_model=SourceOut)
+async def update_source(source_id: int, payload: SourceUpdateIn) -> SourceOut:
+    db = get_db()
+    async with db.connect() as conn:
+        cur = await conn.execute(
+            "UPDATE sources SET enabled = ? WHERE id = ?",
+            (1 if payload.enabled else 0, source_id),
+        )
+        await conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Source not found")
+        r_cur = await conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,))
+        r = await r_cur.fetchone()
+        assert r is not None
+        return SourceOut(
+            id=int(r["id"]),
+            slug=r["slug"],
+            name=r["name"],
+            source_type=r["source_type"],
+            url=r["url"],
+            category=r["category"],
+            enabled=bool(r["enabled"]),
+            last_fetched_at=r["last_fetched_at"],
+            last_success_at=r["last_success_at"],
+            consecutive_failures=int(r["consecutive_failures"]),
+            last_error=r["last_error"],
+        )

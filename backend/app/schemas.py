@@ -285,3 +285,19 @@ class InterviewAnalyticsOut(BaseModel):
     tracks: list[TrackStatsOut] = Field(default_factory=list)
     levels: list[LevelStatsOut] = Field(default_factory=list)
     weak_topics: list[WeakTopicOut] = Field(default_factory=list)
+
+
+class UserPreferencesPayload(BaseModel):
+    theme: str = "system"
+    reader_theme: str = "paper"
+    reader_font: str = "serif"
+    reader_font_size: str = "md"
+    tracked_topics: list[str] = Field(default_factory=list)
+
+
+class ReadingProgressPayload(BaseModel):
+    edition_key: str
+    item_id: int | None = None
+    chapter_index: int = Field(default=0, ge=0)
+    scroll_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    updated_at: str | None = None

@@ -421,7 +421,7 @@ async def extract_full_text_for_items(
     client: httpx.AsyncClient,
     items: list[RawFetchedItem],
     settings: Settings,
-    concurrency: int = 6,
+    concurrency: int = 16,
 ) -> None:
     """Populate raw_content via trafilatura for news items lacking full body text."""
     if not settings.extract_full_text:
@@ -436,7 +436,7 @@ async def extract_full_text_for_items(
             return
         async with sem:
             try:
-                resp = await client.get(item.url, follow_redirects=True)
+                resp = await client.get(item.url, follow_redirects=True, timeout=8.0)
                 if resp.status_code != 200:
                     return
                 content_type = resp.headers.get("content-type", "").lower()

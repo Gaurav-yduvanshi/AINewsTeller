@@ -21,15 +21,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
         with:
           path: repo
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
 
       - name: Restore persistent SQLite DB from gh-data branch
         run: |
@@ -63,6 +63,10 @@ jobs:
           TIMEZONE: Asia/Kolkata
           AINEWS_DB_PATH: ./data/ainews.db
           EDITIONS_DIR: ./data/editions
+          MAX_LLM_REQUESTS_PER_REFRESH: "20"
+          LLM_CONCURRENCY: "5"
+          LLM_TIMEOUT_SECONDS: "35"
+          FETCH_TIMEOUT_SECONDS: "15"
         run: |
           uv sync
           FLAGS=""
@@ -70,32 +74,6 @@ jobs:
             FLAGS="--force-reenrich"
           fi
           uv run python -m app.cli refresh $FLAGS
-
-      - name: Build static Android PWA & export JSON/EPUB/OPDS
-        working-directory: repo
-        env:
-          TIMEZONE: Asia/Kolkata
-          AINEWS_DB_PATH: ./data/ainews.db
-        run: |
-          REPO_NAME="${GITHUB_REPOSITORY#*/}"
-          BASE_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${REPO_NAME}/"
-          cd frontend
-          npm ci
-          VITE_API_MODE=static VITE_BASE_PATH="/${REPO_NAME}/" npm run build
-          cd ../backend
-          uv run python -m app.cli export-static \
-            --out ../frontend/dist \
-            --base-url "${BASE_URL}" \
-            --retention-days 90
-
-      - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: repo/frontend/dist
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
 
       - name: Persist updated SQLite DB to gh-data branch
         run: |
@@ -122,3 +100,40 @@ jobs:
             git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
             git push -u origin gh-data
           fi
+
+      - name: Build static Android PWA & export JSON/EPUB/OPDS
+        working-directory: repo
+        env:
+          TIMEZONE: Asia/Kolkata
+          AINEWS_DB_PATH: ./data/ainews.db
+        run: |
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          BASE_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${REPO_NAME}/"
+          cd frontend
+          npm ci
+          VITE_API_MODE=static VITE_BASE_PATH="/${REPO_NAME}/" npm run build
+          cd ../backend
+          uv run python -m app.cli export-static \
+            --out ../frontend/dist \
+            --base-url "${BASE_URL}" \
+            --retention-days 90
+          ls -la ../frontend/dist ../frontend/dist/api
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: repo/frontend/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

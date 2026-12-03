@@ -1,27 +1,32 @@
 """Phase 1 REST API routes for ainews."""
 
+import json
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 
 from app.config import get_settings
-from app.db.database import get_db
+from app.db.database import get_db, utc_now_iso
 from app.ingestion.service import (
     current_digest_date,
     get_enrichment_health,
     get_item_by_id,
     get_run_by_id,
+    list_archive_dates,
     query_digest,
     run_ingestion,
 )
 from app.schemas import (
+    ArchiveDateOut,
     DigestResponse,
     DigestRunOut,
     HealthResponse,
     ItemOut,
     ItemPatchIn,
     ProviderHealthOut,
+    ReadingProgressPayload,
     RefreshTriggerResponse,
     SourceOut,
     SourceUpdateIn,
+    UserPreferencesPayload,
 )
 
 router = APIRouter(prefix="/api", tags=["ainews"])
@@ -54,6 +59,8 @@ async def enrichment_health() -> ProviderHealthOut:
 async def get_digest(
     date: str | None = Query(default=None),
     section: str = Query(default="all", pattern="^(all|news|papers|repos|interview)$"),
+    track: str | None = Query(default=None, pattern="^(applied_ml|system_design|research|industry)$"),
+    topic: str | None = Query(default=None),
     q: str | None = Query(default=None),
     bookmarked: bool | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=250),
@@ -64,11 +71,18 @@ async def get_digest(
         get_settings(),
         date=date,
         section=section,
+        track=track,
+        topic=topic,
         q=q,
         bookmarked=bookmarked,
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/archive/dates", response_model=list[ArchiveDateOut])
+async def archive_dates() -> list[ArchiveDateOut]:
+    return await list_archive_dates(get_db())
 
 
 @router.get("/items/{item_id}", response_model=ItemOut)
@@ -228,3 +242,81 @@ async def update_source(source_id: int, payload: SourceUpdateIn) -> SourceOut:
             consecutive_failures=int(r["consecutive_failures"]),
             last_error=r["last_error"],
         )
+
+
+@router.get("/preferences", response_model=UserPreferencesPayload)
+async def get_preferences() -> UserPreferencesPayload:
+    db = get_db()
+    async with db.connect() as conn:
+        cur = await conn.execute(
+            "SELECT value_json FROM user_preferences WHERE key = 'reader_settings'"
+        )
+        row = await cur.fetchone()
+    if row is None:
+        return UserPreferencesPayload()
+    return UserPreferencesPayload.model_validate_json(row["value_json"])
+
+
+@router.put("/preferences", response_model=UserPreferencesPayload)
+async def put_preferences(payload: UserPreferencesPayload) -> UserPreferencesPayload:
+    db = get_db()
+    async with db.connect() as conn:
+        await conn.execute(
+            """
+            INSERT INTO user_preferences (key, value_json, updated_at)
+            VALUES ('reader_settings', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            """,
+            (payload.model_dump_json(), utc_now_iso()),
+        )
+        await conn.commit()
+    return payload
+
+
+@router.get("/reading-progress/{edition_key}", response_model=ReadingProgressPayload)
+async def get_reading_progress(edition_key: str) -> ReadingProgressPayload:
+    db = get_db()
+    async with db.connect() as conn:
+        cur = await conn.execute(
+            "SELECT * FROM reading_progress WHERE edition_key = ?",
+            (edition_key,),
+        )
+        row = await cur.fetchone()
+    if row is None:
+        return ReadingProgressPayload(edition_key=edition_key)
+    return ReadingProgressPayload(
+        edition_key=row["edition_key"],
+        item_id=row["item_id"],
+        chapter_index=int(row["chapter_index"]),
+        scroll_pct=float(row["scroll_pct"]),
+        updated_at=row["updated_at"],
+    )
+
+
+@router.put("/reading-progress", response_model=ReadingProgressPayload)
+async def put_reading_progress(payload: ReadingProgressPayload) -> ReadingProgressPayload:
+    db = get_db()
+    now = utc_now_iso()
+    async with db.connect() as conn:
+        await conn.execute(
+            """
+            INSERT INTO reading_progress (edition_key, item_id, chapter_index, scroll_pct, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(edition_key) DO UPDATE SET
+                item_id = excluded.item_id,
+                chapter_index = excluded.chapter_index,
+                scroll_pct = excluded.scroll_pct,
+                updated_at = excluded.updated_at
+            """,
+            (payload.edition_key, payload.item_id, payload.chapter_index, payload.scroll_pct, now),
+        )
+        await conn.commit()
+    return ReadingProgressPayload(
+        edition_key=payload.edition_key,
+        item_id=payload.item_id,
+        chapter_index=payload.chapter_index,
+        scroll_pct=payload.scroll_pct,
+        updated_at=now,
+    )

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ProviderChoice = Literal["auto", "nvidia", "gemini", "openai", "anthropic", "deterministic"]
@@ -56,6 +56,13 @@ class Settings(BaseSettings):
 
     # Optional scheduler
     auto_refresh_cron_hour: int | None = Field(default=None, ge=0, le=23)
+
+    @field_validator("auto_refresh_cron_hour", mode="before")
+    @classmethod
+    def _empty_str_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip() == "":
+            return None
+        return value
 
     @property
     def tz(self) -> ZoneInfo:

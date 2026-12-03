@@ -14,10 +14,12 @@ from app.enrichment.pipeline import enrich_pending_items
 from app.ingestion.dedup import ClusteredItem, cluster_and_deduplicate, pre_dedup_exact_urls
 from app.ingestion.fetchers import USER_AGENT, extract_full_text_for_items, fetch_source_items
 from app.schemas import (
+    ArchiveDateOut,
     DigestCounts,
     DigestResponse,
     DigestRunOut,
     EnrichmentRunOut,
+    InterviewQuestionOut,
     ItemOut,
     ItemSourceOut,
     ProviderHealthOut,
@@ -351,6 +353,8 @@ async def query_digest(
     *,
     date: str | None = None,
     section: str = "all",
+    track: str | None = None,
+    topic: str | None = None,
     q: str | None = None,
     bookmarked: bool | None = None,
     limit: int = 100,
@@ -414,11 +418,24 @@ async def query_digest(
             SELECT * FROM items
             WHERE {where_sql}
             ORDER BY importance_score DESC, content_quality_score DESC, published_at DESC
-            LIMIT ? OFFSET ?
             """,
-            (*params, limit, offset),
+            params,
         )
         rows = await cur.fetchall()
+
+        if track or topic:
+            filtered_rows = []
+            for r in rows:
+                if track and track not in json.loads(r["interview_tracks_json"] or "[]"):
+                    continue
+                if topic:
+                    topics_list = [t.lower() for t in json.loads(r["topics_json"] or "[]")]
+                    if topic.strip().lower() not in topics_list:
+                        continue
+                filtered_rows.append(r)
+            rows = filtered_rows
+
+        rows = rows[offset : offset + limit]
 
         item_ids = [int(r["id"]) for r in rows]
         sources_map: dict[int, list[ItemSourceOut]] = {iid: [] for iid in item_ids}
@@ -446,7 +463,8 @@ async def query_digest(
 
 
 async def get_item_by_id(db: Database, item_id: int) -> ItemOut | None:
-    """Return a single item with related_sources."""
+    """Return a single item with related_sources and interview questions."""
+    current_iso = utc_now_iso()
     async with db.connect() as conn:
         cur = await conn.execute("SELECT * FROM items WHERE id = ?", (item_id,))
         row = await cur.fetchone()
@@ -468,7 +486,75 @@ async def get_item_by_id(db: Database, item_id: int) -> ItemOut | None:
             )
             for s in await s_cur.fetchall()
         ]
-        return _row_to_item_out(row, related)
+        q_cur = await conn.execute(
+            """
+            SELECT * FROM interview_questions
+            WHERE item_id = ?
+            ORDER BY CASE level WHEN 'understand' THEN 0 WHEN 'explain' THEN 1 ELSE 2 END, id ASC
+            """,
+            (item_id,),
+        )
+        questions = [
+            InterviewQuestionOut(
+                id=int(qr["id"]),
+                item_id=int(qr["item_id"]),
+                item_title=row["title"],
+                item_type=row["item_type"],
+                item_url=row["url"],
+                digest_date=row["digest_date"],
+                interview_score=float(row["interview_score"] or 0.0),
+                enrichment_mode=str(row["enrichment_mode"] or "Deterministic"),
+                track=qr["track"],
+                level=qr["level"],
+                difficulty=qr["difficulty"],
+                question_type=qr["question_type"],
+                question=qr["question"],
+                answer_framework=json.loads(qr["answer_framework_json"] or "[]"),
+                follow_up=qr["follow_up"] or "",
+                topics=json.loads(qr["topics_json"] or "[]"),
+                score_source=qr["score_source"] or "heuristic",
+                next_review_at=qr["next_review_at"],
+                ease_factor=float(qr["ease_factor"]),
+                interval_days=int(qr["interval_days"]),
+                repetitions=int(qr["repetitions"]),
+                last_practiced_at=qr["last_practiced_at"],
+                is_due=(not qr["next_review_at"]) or (qr["next_review_at"] <= current_iso),
+            )
+            for qr in await q_cur.fetchall()
+        ]
+        item_out = _row_to_item_out(row, related)
+        item_out.questions = questions
+        return item_out
+
+
+async def list_archive_dates(db: Database) -> list[ArchiveDateOut]:
+    """Return available digest dates with item counts sorted newest first."""
+    async with db.connect() as conn:
+        cur = await conn.execute(
+            """
+            SELECT
+                digest_date,
+                COUNT(*) AS total,
+                SUM(CASE WHEN item_type = 'news' THEN 1 ELSE 0 END) AS news,
+                SUM(CASE WHEN item_type = 'paper' THEN 1 ELSE 0 END) AS papers,
+                SUM(CASE WHEN item_type = 'repo' THEN 1 ELSE 0 END) AS repos,
+                SUM(CASE WHEN interview_score >= 6.0 THEN 1 ELSE 0 END) AS interview
+            FROM items
+            GROUP BY digest_date
+            ORDER BY digest_date DESC
+            """
+        )
+        return [
+            ArchiveDateOut(
+                digest_date=r["digest_date"],
+                total=int(r["total"] or 0),
+                news=int(r["news"] or 0),
+                papers=int(r["papers"] or 0),
+                repos=int(r["repos"] or 0),
+                interview=int(r["interview"] or 0),
+            )
+            for r in await cur.fetchall()
+        ]
 
 
 async def get_run_by_id(db: Database, run_id: int | None = None) -> DigestRunOut | None:

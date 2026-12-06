@@ -17,9 +17,23 @@
 ![EPUB 3.0](https://img.shields.io/badge/EPUB_3.0-OPDS_1.2-f59e0b?logo=bookstack&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL_%2B_9_Tables-003B57?logo=sqlite&logoColor=white)
 
-[Features](#what-it-does) · [Architecture](#architecture-at-a-glance) · [Quickstart](#quickstart) · [Android & EPUB](#android-pwa--epub--opds) · [Documentation](#documentation-docs) · [Tests](#tests)
+[Live Demo](https://gaurav-yduvanshi.github.io/AINewsTeller/) · [Features](#what-it-does) · [Architecture](#architecture-at-a-glance) · [Quickstart](#quickstart) · [Android & EPUB](#android-pwa--epub--opds) · [Documentation](#documentation-docs) · [Tests](#tests)
 
 </div>
+
+---
+
+## Live Deployment
+
+Try the live hosted edition updated daily at **07:00 IST** via GitHub Actions:
+
+| Resource | Live Link |
+|---|---|
+| **Web Dashboard & Android PWA** | **[https://gaurav-yduvanshi.github.io/AINewsTeller/](https://gaurav-yduvanshi.github.io/AINewsTeller/)** |
+| **OPDS 1.2 Catalog (E-Readers)** | `https://gaurav-yduvanshi.github.io/AINewsTeller/api/opds.xml` |
+| **Daily Pipeline & `.epub` Builds** | **[GitHub Actions — Daily AI News & EPUB Deploy](https://github.com/Gaurav-yduvanshi/AINewsTeller/actions/workflows/daily-digest.yml)** |
+
+> **Tip:** Open the live URL in **Android Chrome** and tap **Install App** for offline reading, or tap **`.epub`** in the header to download today's edition for Moon+ Reader, KOReader, or ReadEra.
 
 ---
 

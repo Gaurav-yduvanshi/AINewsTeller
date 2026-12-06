@@ -98,7 +98,7 @@ npx playwright test
 ### GitHub Actions Workflows
 
 - **[`.github/workflows/ci.yml`](../.github/workflows/ci.yml):** Runs `pytest`, builds static & server frontend bundles, and executes Playwright E2E tests.
-- **[`.github/workflows/daily-digest.yml`](../.github/workflows/daily-digest.yml):** Scheduled daily at `07:00 IST` (`cron: "30 1 * * *"`) plus manual `workflow_dispatch`.
+- **[`.github/workflows/daily-digest.yml`](../.github/workflows/daily-digest.yml):** Scheduled daily at `06:47 IST` (`cron: "17 1 * * *"`, off-peak so the site is live by `07:00 IST`), triggers on `main` code pushes, and supports manual `workflow_dispatch`.
 
 ### Troubleshooting
 

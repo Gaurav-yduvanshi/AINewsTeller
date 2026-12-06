@@ -70,4 +70,4 @@ Copy [`.env.example`](../.env.example) to `.env` (or `backend/.env`):
 | `MAX_GITHUB_REPOS` | `10` | Cap for GitHub AI repositories |
 | `FETCH_TIMEOUT_SECONDS` | `20` | Per-source HTTP fetch timeout |
 | `EXTRACT_FULL_TEXT` | `true` | Enable `trafilatura` article extraction |
-| `AUTO_REFRESH_CRON_HOUR` | *(empty)* | Daily `0–23` hour in `TIMEZONE` to enable `APScheduler` (empty disables) |
+| `AUTO_REFRESH_CRON_HOUR` | `7` (in `.env.example`) | Daily `0–23` hour in `TIMEZONE` to enable `APScheduler` (empty disables) |

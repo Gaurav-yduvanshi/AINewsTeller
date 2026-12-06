@@ -2,7 +2,13 @@ name: Daily AI News & EPUB Deploy
 
 on:
   schedule:
-    - cron: "30 1 * * *" # 07:00 IST daily
+    - cron: "17 1 * * *" # 06:47 IST daily (off-peak minute so live site is ready by 07:00 IST)
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - ".github/workflows/daily-digest.yml"
   workflow_dispatch:
     inputs:
       force_reenrich:

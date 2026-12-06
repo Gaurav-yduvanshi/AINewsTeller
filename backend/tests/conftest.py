@@ -17,6 +17,7 @@ def test_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     monkeypatch.setenv("TIMEZONE", "Asia/Kolkata")
     monkeypatch.setenv("LLM_PROVIDER", "auto")
     monkeypatch.setenv("NVIDIA_API_KEY", "")
+    monkeypatch.setenv("AUTO_REFRESH_CRON_HOUR", "")
     get_settings.cache_clear()
     settings = get_settings()
     yield settings
